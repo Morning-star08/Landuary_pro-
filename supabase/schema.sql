@@ -39,6 +39,7 @@ create table if not exists public.hotel_rates (
   cloth_type_id uuid not null references public.cloth_types(id) on delete cascade,
   rate numeric(10, 2) not null check (rate >= 0),
   is_active boolean not null default true,
+  sort_order integer not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (hotel_id, cloth_type_id)
@@ -47,11 +48,15 @@ create table if not exists public.hotel_rates (
 alter table public.hotel_rates
 add column if not exists is_active boolean not null default true;
 
+alter table public.hotel_rates
+add column if not exists sort_order integer not null default 0;
+
 create table if not exists public.bills (
   id uuid primary key default gen_random_uuid(),
   hotel_id uuid not null references public.hotels(id) on delete restrict,
   bill_number integer not null check (bill_number > 0),
   date date not null default current_date,
+  date_bs text,
   total_amount numeric(12, 2) not null default 0,
   is_paid boolean not null default false,
   created_by uuid references public.users(id) on delete set null,
@@ -72,6 +77,9 @@ create table if not exists public.bill_items (
 
 create index if not exists bills_hotel_date_idx on public.bills (hotel_id, date desc);
 create index if not exists bill_items_bill_idx on public.bill_items (bill_id);
+
+alter table public.bills
+add column if not exists date_bs text;
 
 create or replace function public.touch_updated_at()
 returns trigger
@@ -323,36 +331,37 @@ values
   ('Duster / Apron / Cap / Tie')
 on conflict (name) do nothing;
 
-insert into public.hotel_rates (hotel_id, cloth_type_id, rate)
-select h.id, c.id, item_rates.rate
+insert into public.hotel_rates (hotel_id, cloth_type_id, rate, sort_order)
+select h.id, c.id, item_rates.rate, item_rates.sort_order
 from public.hotels h
 cross join (
   values
-    ('Bed Sheet', 22),
-    ('Duvet Cover', 45),
-    ('Pillow Cover', 15),
-    ('Bath Towel', 22),
-    ('Hand Towel', 12),
-    ('Bath Mat', 15),
-    ('Face Towel', 10),
-    ('Cook Coat', 80),
-    ('Bathrobe', 0),
-    ('Swimming Towel', 25),
-    ('Table Cloth', 60),
-    ('Chair Cover', 15),
-    ('Bar Freel Cotton Silk', 80),
-    ('Bed Runner', 20),
-    ('Room Curtain', 0),
-    ('Mattress Cover', 150),
-    ('Table Skirt', 0),
-    ('Coat', 0),
-    ('Sweater', 0),
-    ('Chair Bow', 0),
-    ('Duster / Apron / Cap / Tie', 0)
-) as item_rates(name, rate)
+    ('Bed Sheet', 22, 10),
+    ('Duvet Cover', 45, 20),
+    ('Pillow Cover', 15, 30),
+    ('Bath Towel', 22, 40),
+    ('Hand Towel', 12, 50),
+    ('Bath Mat', 15, 60),
+    ('Face Towel', 10, 70),
+    ('Cook Coat', 80, 80),
+    ('Bathrobe', 0, 90),
+    ('Swimming Towel', 25, 100),
+    ('Table Cloth', 60, 110),
+    ('Chair Cover', 15, 120),
+    ('Bar Freel Cotton Silk', 80, 130),
+    ('Bed Runner', 20, 140),
+    ('Room Curtain', 0, 150),
+    ('Mattress Cover', 150, 160),
+    ('Table Skirt', 0, 170),
+    ('Coat', 0, 180),
+    ('Sweater', 0, 190),
+    ('Chair Bow', 0, 200),
+    ('Duster / Apron / Cap / Tie', 0, 210)
+) as item_rates(name, rate, sort_order)
 join public.cloth_types c on c.name = item_rates.name
 where h.name in ('Mount Kailash Resort Pvt. Ltd.', 'Hotel Utsav')
 on conflict (hotel_id, cloth_type_id) do update
 set rate = excluded.rate,
     is_active = true,
+    sort_order = excluded.sort_order,
     updated_at = now();

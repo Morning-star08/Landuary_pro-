@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { displayClothName, sortBillItems, sortClothTypes } from "@/lib/cloth-order";
 import type { Bill, BillItem, ClothType } from "@/lib/types";
+import { adToBs, bsToAd, displayBillDate, normalizeBsInput } from "@/lib/nepali-date";
+import { MAX_INTEGER_INPUT, parseIntegerInput } from "@/lib/number-input";
 
 type EditableItem = BillItem & { isNew?: boolean; delete?: boolean; tempKey: string };
 
@@ -15,6 +17,7 @@ export function BillEditor({ bill, clothTypes }: { bill: Bill; clothTypes: Cloth
   const sortedClothTypes = sortClothTypes(clothTypes);
   const [billNumber, setBillNumber] = useState(String(bill.bill_number));
   const [date, setDate] = useState(bill.date);
+  const [dateBs, setDateBs] = useState(bill.date_bs || adToBs(bill.date));
   const [isPaid, setIsPaid] = useState(bill.is_paid);
   const [items, setItems] = useState<EditableItem[]>(
     (bill.bill_items ?? []).map((item) => ({ ...item, tempKey: item.id })),
@@ -43,17 +46,69 @@ export function BillEditor({ bill, clothTypes }: { bill: Bill; clothTypes: Cloth
     );
   }
 
+  function changeAdDate(nextDate: string) {
+    setDate(nextDate);
+    setDateBs(adToBs(nextDate));
+  }
+
+  function changeBsDate(nextDateBs: string) {
+    const normalized = normalizeBsInput(nextDateBs);
+    setDateBs(normalized);
+    const nextAd = bsToAd(normalized);
+    if (nextAd) setDate(nextAd);
+  }
+
   async function save() {
     setMessage("");
 
-    const { error: billError } = await supabase
+    const billNumberResult = parseIntegerInput(billNumber, { label: "Bill number" });
+
+    if (billNumberResult.error || billNumberResult.value === null) {
+      setMessage(billNumberResult.error ?? "Enter a valid bill number.");
+      return;
+    }
+
+    const parsedQuantities = new Map<string, number>();
+
+    for (const item of items) {
+      if (item.delete) continue;
+
+      const quantityResult = parseIntegerInput(item.quantity, {
+        label: `${displayClothName(item.cloth_types?.name ?? "Item")} quantity`,
+      });
+
+      if (quantityResult.error || quantityResult.value === null) {
+        setMessage(quantityResult.error ?? "Enter valid quantities before saving.");
+        return;
+      }
+
+      parsedQuantities.set(item.tempKey, quantityResult.value);
+    }
+
+    const updatePayload = {
+      bill_number: billNumberResult.value,
+      date,
+      date_bs: dateBs || adToBs(date),
+      is_paid: isPaid,
+    };
+
+    let billUpdateResult = await supabase
       .from("bills")
-      .update({
-        bill_number: Number(billNumber),
-        date,
-        is_paid: isPaid,
-      })
+      .update(updatePayload)
       .eq("id", bill.id);
+
+    if (billUpdateResult.error?.message.includes("date_bs")) {
+      billUpdateResult = await supabase
+        .from("bills")
+        .update({
+          bill_number: updatePayload.bill_number,
+          date: updatePayload.date,
+          is_paid: updatePayload.is_paid,
+        })
+        .eq("id", bill.id);
+    }
+
+    const { error: billError } = billUpdateResult;
 
     if (billError) {
       setMessage(billError.message);
@@ -75,7 +130,7 @@ export function BillEditor({ bill, clothTypes }: { bill: Bill; clothTypes: Cloth
       const payload = {
         bill_id: bill.id,
         cloth_type_id: item.cloth_type_id,
-        quantity: Number(item.quantity),
+        quantity: parsedQuantities.get(item.tempKey) ?? item.quantity,
         rate_at_time: Number(item.rate_at_time),
       };
 
@@ -105,13 +160,25 @@ export function BillEditor({ bill, clothTypes }: { bill: Bill; clothTypes: Cloth
       <div className="grid gap-3 sm:grid-cols-3">
         <div>
           <label className="label">Bill number</label>
-          <input className="input mt-1" value={billNumber} onChange={(event) => setBillNumber(event.target.value)} />
+          <input
+            className="input mt-1"
+            type="number"
+            min={1}
+            max={MAX_INTEGER_INPUT}
+            value={billNumber}
+            onChange={(event) => setBillNumber(event.target.value)}
+          />
         </div>
         <div>
-          <label className="label">Date</label>
-          <input className="input mt-1" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          <label className="label">Date B.S.</label>
+          <input className="input mt-1" value={dateBs} onChange={(event) => changeBsDate(event.target.value)} />
+          <p className="mt-1 text-xs text-slate-500">{displayBillDate(date, dateBs)}</p>
         </div>
         <div>
+          <label className="label">Date A.D.</label>
+          <input className="input mt-1" type="date" value={date} onChange={(event) => changeAdDate(event.target.value)} />
+        </div>
+        <div className="sm:col-span-1">
           <label className="label">Status</label>
           <select className="input mt-1" value={isPaid ? "paid" : "unpaid"} onChange={(event) => setIsPaid(event.target.value === "paid")}>
             <option value="unpaid">Unpaid</option>
@@ -138,6 +205,7 @@ export function BillEditor({ bill, clothTypes }: { bill: Bill; clothTypes: Cloth
               className="input"
               type="number"
               min={1}
+              max={MAX_INTEGER_INPUT}
               value={item.quantity}
               onChange={(event) => updateItem(item.tempKey, { quantity: Number(event.target.value) })}
             />

@@ -3,10 +3,11 @@ import { notFound, redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { BillEditor } from "@/components/bill-editor";
 import { PrintButton } from "@/components/print-button";
-import { displayClothName, sortBillItems, sortClothTypes } from "@/lib/cloth-order";
+import { displayClothName, sortBillItemsByHotelOrder, sortClothTypes } from "@/lib/cloth-order";
 import { createClient } from "@/lib/supabase/server";
 import { business, currency } from "@/lib/utils";
-import type { Bill, ClothType, Profile } from "@/lib/types";
+import type { Bill, ClothType, HotelRate, Profile } from "@/lib/types";
+import { displayBillDate } from "@/lib/nepali-date";
 
 export const dynamic = "force-dynamic";
 
@@ -18,19 +19,49 @@ export default async function BillPage({ params }: { params: { id: string } }) {
 
   if (!user) redirect("/login");
 
-  const [{ data: profile }, { data: bill }, { data: clothTypes }] = await Promise.all([
-    supabase.from("users").select("id,name,email,role").eq("id", user.id).single<Profile>(),
-    supabase
-      .from("bills")
-      .select(
-        "id,hotel_id,bill_number,date,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series),users(name,email),bill_items(id,bill_id,cloth_type_id,quantity,rate_at_time,amount,cloth_types(id,name))",
-      )
-      .eq("id", params.id)
-      .single<Bill>(),
-    supabase.from("cloth_types").select("id,name").returns<ClothType[]>(),
+  const profileResult = supabase.from("users").select("id,name,email,role").eq("id", user.id).single<Profile>();
+  const clothTypesResult = supabase.from("cloth_types").select("id,name").returns<ClothType[]>();
+  const billWithBsResult = supabase
+    .from("bills")
+    .select(
+      "id,hotel_id,bill_number,date,date_bs,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series),users(name,email),bill_items(id,bill_id,cloth_type_id,quantity,rate_at_time,amount,cloth_types(id,name))",
+    )
+    .eq("id", params.id)
+    .single<Bill>();
+
+  const [{ data: profile }, billResult, { data: clothTypes }] = await Promise.all([
+    profileResult,
+    billWithBsResult,
+    clothTypesResult,
   ]);
 
+  const { data: bill } = billResult.error?.message.includes("date_bs")
+    ? await supabase
+        .from("bills")
+        .select(
+          "id,hotel_id,bill_number,date,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series),users(name,email),bill_items(id,bill_id,cloth_type_id,quantity,rate_at_time,amount,cloth_types(id,name))",
+        )
+        .eq("id", params.id)
+        .single<Bill>()
+    : billResult;
+
   if (!bill) notFound();
+
+  let hotelRates: HotelRate[] = [];
+  const ratesResultWithSort = await supabase
+    .from("hotel_rates")
+    .select("id,hotel_id,cloth_type_id,rate,is_active,sort_order")
+    .eq("hotel_id", bill.hotel_id);
+  const ratesResult = ratesResultWithSort.error?.message.includes("sort_order")
+    ? await supabase
+        .from("hotel_rates")
+        .select("id,hotel_id,cloth_type_id,rate,is_active")
+        .eq("hotel_id", bill.hotel_id)
+    : ratesResultWithSort;
+
+  if (!ratesResult.error) {
+    hotelRates = (ratesResult.data as HotelRate[] | null) ?? [];
+  }
 
   return (
     <div className="space-y-5">
@@ -58,7 +89,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
           <div className="text-left sm:text-right">
             <p className="text-sm text-slate-500">Bill Number</p>
             <p className="text-3xl font-black">#{bill.bill_number}</p>
-            <p className="mt-2 text-sm text-slate-600">{bill.date}</p>
+            <p className="mt-2 text-sm text-slate-600">{displayBillDate(bill.date, bill.date_bs)}</p>
             <p className={bill.is_paid ? "mt-2 font-bold text-emerald-700" : "mt-2 font-bold text-amber-700"}>
               {bill.is_paid ? "PAID" : "UNPAID"}
             </p>
@@ -90,7 +121,7 @@ export default async function BillPage({ params }: { params: { id: string } }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {sortBillItems(bill.bill_items ?? []).map((item) => (
+              {sortBillItemsByHotelOrder(bill.bill_items ?? [], hotelRates).map((item) => (
                 <tr key={item.id}>
                   <td className="px-4 py-3 font-semibold">{displayClothName(item.cloth_types?.name)}</td>
                   <td className="px-4 py-3 text-right">{item.quantity}</td>

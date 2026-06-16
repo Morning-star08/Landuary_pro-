@@ -6,6 +6,7 @@ import { Eye, Printer, Search, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { currency } from "@/lib/utils";
 import type { Bill, Hotel, Profile } from "@/lib/types";
+import { displayBillDate } from "@/lib/nepali-date";
 
 export function BillsTable() {
   const supabase = createClient();
@@ -37,17 +38,30 @@ export function BillsTable() {
       .order("name");
     setHotels(hotelResult.data ?? []);
 
-    let query = supabase
-      .from("bills")
-      .select("id,hotel_id,bill_number,date,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series),users(name,email)")
-      .order("date", { ascending: false })
-      .order("bill_number", { ascending: false });
+    async function fetchBills(includeBsDate: boolean) {
+      let query = supabase
+        .from("bills")
+        .select(
+          includeBsDate
+            ? "id,hotel_id,bill_number,date,date_bs,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series),users(name,email)"
+            : "id,hotel_id,bill_number,date,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series),users(name,email)",
+        )
+        .order("date", { ascending: false })
+        .order("bill_number", { ascending: false });
 
-    if (hotelId) query = query.eq("hotel_id", hotelId);
-    if (from) query = query.gte("date", from);
-    if (to) query = query.lte("date", to);
+      if (hotelId) query = query.eq("hotel_id", hotelId);
+      if (from) query = query.gte("date", from);
+      if (to) query = query.lte("date", to);
 
-    const { data, error } = await query;
+      return query;
+    }
+
+    let { data, error } = await fetchBills(true);
+    if (error?.message.includes("date_bs")) {
+      const fallback = await fetchBills(false);
+      data = fallback.data;
+      error = fallback.error;
+    }
     if (error) {
       setMessage(error.message);
       return;
@@ -118,7 +132,7 @@ export function BillsTable() {
               {bills.map((bill) => (
                 <tr key={bill.id}>
                   <td className="px-4 py-3 font-bold text-slate-950">#{bill.bill_number}</td>
-                  <td className="px-4 py-3 text-slate-600">{bill.date}</td>
+                  <td className="px-4 py-3 text-slate-600">{displayBillDate(bill.date, bill.date_bs)}</td>
                   <td className="px-4 py-3 text-slate-800">{bill.hotels?.name}</td>
                   <td className="px-4 py-3 font-semibold text-slate-950">{currency(bill.total_amount)}</td>
                   <td className="px-4 py-3">

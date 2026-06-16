@@ -4,9 +4,20 @@ import { useEffect, useMemo, useState } from "react";
 import { Download, Search } from "lucide-react";
 import { PrintButton } from "@/components/print-button";
 import { createClient } from "@/lib/supabase/client";
-import { clothOrderIndex, displayClothName, sortBillItems } from "@/lib/cloth-order";
-import { business, currency, monthBounds } from "@/lib/utils";
-import type { Bill, Hotel } from "@/lib/types";
+import { clothOrderIndex, displayClothName, sortBillItemsByHotelOrder } from "@/lib/cloth-order";
+import { business, currency, isoToday, monthBounds } from "@/lib/utils";
+import type { Bill, Hotel, HotelRate } from "@/lib/types";
+import {
+  adToBs,
+  bsMonthBounds,
+  bsToAd,
+  displayBillDate,
+  normalizeBsInput,
+  todayBs,
+  type CalendarMode,
+} from "@/lib/nepali-date";
+
+type ReportPeriodMode = "month" | "range";
 
 type ReportRow = {
   clothTypeId: string;
@@ -33,24 +44,74 @@ function excelCell(value: string | number | null | undefined) {
     .replaceAll('"', "&quot;");
 }
 
+function billDateLabel(bill: Bill, calendarMode: CalendarMode, periodMode: ReportPeriodMode) {
+  const date = calendarMode === "bs" ? bill.date_bs || adToBs(bill.date) : bill.date;
+  const [, month, day] = date.split("-");
+
+  if (periodMode === "range") {
+    return month && day ? `${Number(month)}/${Number(day)}` : "";
+  }
+
+  if (calendarMode === "bs") {
+    return day ? String(Number(day)) : "";
+  }
+
+  return String(new Date(`${bill.date}T00:00:00`).getDate());
+}
+
+function reportPeriodLabel(
+  periodMode: ReportPeriodMode,
+  calendarMode: CalendarMode,
+  month: string,
+  startDate: string,
+  endDate: string,
+  startDateBs: string,
+  endDateBs: string,
+) {
+  if (periodMode === "month") {
+    return `${month} ${calendarMode === "bs" ? "B.S." : "A.D."}`;
+  }
+
+  return calendarMode === "bs"
+    ? `${normalizeBsInput(startDateBs)} to ${normalizeBsInput(endDateBs)} B.S.`
+    : `${startDate} to ${endDate} A.D.`;
+}
+
 export function MonthlyReport() {
   const supabase = createClient();
   const [hotels, setHotels] = useState<Hotel[]>([]);
   const [hotelId, setHotelId] = useState("");
-  const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [calendarMode, setCalendarMode] = useState<CalendarMode>("bs");
+  const [periodMode, setPeriodMode] = useState<ReportPeriodMode>("month");
+  const [month, setMonth] = useState(todayBs().slice(0, 7));
+  const [startDate, setStartDate] = useState(monthBounds(isoToday().slice(0, 7)).start);
+  const [endDate, setEndDate] = useState(monthBounds(isoToday().slice(0, 7)).end);
+  const [startDateBs, setStartDateBs] = useState(`${todayBs().slice(0, 7)}-01`);
+  const [endDateBs, setEndDateBs] = useState(todayBs());
   const [bills, setBills] = useState<Bill[]>([]);
+  const [hotelRates, setHotelRates] = useState<HotelRate[]>([]);
   const [message, setMessage] = useState("");
 
   const selectedHotel = hotels.find((hotel) => hotel.id === hotelId);
+  const periodLabel = reportPeriodLabel(
+    periodMode,
+    calendarMode,
+    month,
+    startDate,
+    endDate,
+    startDateBs,
+    endDateBs,
+  );
   const grandTotal = bills.reduce((sum, bill) => sum + Number(bill.total_amount), 0);
   const dailySummary = useMemo(() => {
     return bills.reduce<Record<string, { count: number; total: number }>>((days, bill) => {
-      days[bill.date] ??= { count: 0, total: 0 };
-      days[bill.date].count += 1;
-      days[bill.date].total += Number(bill.total_amount);
+      const key = calendarMode === "bs" ? bill.date_bs || adToBs(bill.date) : bill.date;
+      days[key] ??= { count: 0, total: 0 };
+      days[key].count += 1;
+      days[key].total += Number(bill.total_amount);
       return days;
     }, {});
-  }, [bills]);
+  }, [bills, calendarMode]);
 
   const monthlyRows = useMemo(() => {
     const rows = new Map<string, ReportRow>();
@@ -77,13 +138,15 @@ export function MonthlyReport() {
     });
 
     return Array.from(rows.values()).sort((a, b) => {
-      const aIndex = clothOrderIndex(a.name);
-      const bIndex = clothOrderIndex(b.name);
+      const aRate = hotelRates.find((rate) => rate.cloth_type_id === a.clothTypeId);
+      const bRate = hotelRates.find((rate) => rate.cloth_type_id === b.clothTypeId);
+      const aIndex = Number(aRate?.sort_order ?? 0) || (clothOrderIndex(a.name) + 1) * 10;
+      const bIndex = Number(bRate?.sort_order ?? 0) || (clothOrderIndex(b.name) + 1) * 10;
 
       if (aIndex !== bIndex) return aIndex - bIndex;
       return a.name.localeCompare(b.name);
     });
-  }, [bills]);
+  }, [bills, hotelRates]);
 
   const billQuantities = useMemo(() => {
     return bills.reduce<Record<string, number>>((totals, bill) => {
@@ -111,19 +174,87 @@ export function MonthlyReport() {
   }
 
   async function loadReport() {
-    if (!hotelId || !month) return;
+    if (!hotelId) return;
     setMessage("");
-    const bounds = monthBounds(month);
+
+    let bounds: { start: string; end: string };
+
+    if (periodMode === "month") {
+      if (!month) return;
+      bounds = calendarMode === "bs" ? bsMonthBounds(month) : monthBounds(month);
+    } else if (calendarMode === "bs") {
+      const normalizedStart = normalizeBsInput(startDateBs);
+      const normalizedEnd = normalizeBsInput(endDateBs);
+      const start = bsToAd(normalizedStart);
+      const end = bsToAd(normalizedEnd);
+
+      if (!start || !end) {
+        setMessage("Enter a valid B.S. start and end date, for example 2083-01-15.");
+        return;
+      }
+
+      bounds = { start, end };
+    } else {
+      if (!startDate || !endDate) {
+        setMessage("Enter a valid start and end date.");
+        return;
+      }
+
+      bounds = { start: startDate, end: endDate };
+    }
+
+    if (bounds.start > bounds.end) {
+      setMessage("Start date must be before end date.");
+      return;
+    }
+
+    const ratesResultWithSort = await supabase
+      .from("hotel_rates")
+      .select("id,hotel_id,cloth_type_id,rate,is_active,sort_order")
+      .eq("hotel_id", hotelId);
+
+    const ratesResult = ratesResultWithSort.error?.message.includes("sort_order")
+      ? await supabase
+          .from("hotel_rates")
+          .select("id,hotel_id,cloth_type_id,rate,is_active")
+          .eq("hotel_id", hotelId)
+      : ratesResultWithSort;
+
+    if (!ratesResult.error) {
+      setHotelRates((ratesResult.data as HotelRate[] | null) ?? []);
+    }
+
     const { data, error } = await supabase
       .from("bills")
       .select(
-        "id,hotel_id,bill_number,date,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series),bill_items(id,bill_id,cloth_type_id,quantity,rate_at_time,amount,cloth_types(id,name))",
+        "id,hotel_id,bill_number,date,date_bs,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series),bill_items(id,bill_id,cloth_type_id,quantity,rate_at_time,amount,cloth_types(id,name))",
       )
       .eq("hotel_id", hotelId)
       .gte("date", bounds.start)
       .lte("date", bounds.end)
       .order("date", { ascending: true })
       .order("bill_number", { ascending: true });
+
+    if (error?.message.includes("date_bs")) {
+      const fallback = await supabase
+        .from("bills")
+        .select(
+          "id,hotel_id,bill_number,date,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series),bill_items(id,bill_id,cloth_type_id,quantity,rate_at_time,amount,cloth_types(id,name))",
+        )
+        .eq("hotel_id", hotelId)
+        .gte("date", bounds.start)
+        .lte("date", bounds.end)
+        .order("date", { ascending: true })
+        .order("bill_number", { ascending: true });
+
+      if (fallback.error) {
+        setMessage(fallback.error.message);
+        return;
+      }
+
+      setBills((fallback.data as unknown as Bill[] | null) ?? []);
+      return;
+    }
 
     if (error) {
       setMessage(error.message);
@@ -140,7 +271,12 @@ export function MonthlyReport() {
     }
 
     const billNumberCells = bills.map((bill) => `<th>${excelCell(bill.bill_number)}</th>`).join("");
-    const dateCells = bills.map((bill) => `<th>${new Date(`${bill.date}T00:00:00`).getDate()}</th>`).join("");
+    const dateCells = bills
+      .map((bill) => `<th>${excelCell(billDateLabel(bill, calendarMode, periodMode))}</th>`)
+      .join("");
+    const sequenceCells = bills
+      .map((bill, index) => `<th>${index + 1}</th>`)
+      .join("");
     const rows = monthlyRows
       .map((row, index) => {
         const quantityCells = bills
@@ -153,8 +289,6 @@ export function MonthlyReport() {
     const totalCells = bills
       .map((bill) => `<td>${excelCell(billQuantities[String(bill.bill_number)] ?? "")}</td>`)
       .join("");
-    const title = `${selectedHotel?.name ?? "Hotel"} - ${month} Monthly Bill`;
-
     const excelHtml = `<!doctype html>
       <html>
         <head>
@@ -169,9 +303,21 @@ export function MonthlyReport() {
         </head>
         <body>
           <table>
-            <tr><th class="title" colspan="${bills.length + 5}">${excelCell(title)}</th></tr>
+            <colgroup>
+              <col style="width: 34px" />
+              <col style="width: 140px" />
+              ${bills.map(() => '<col style="width: 34px" />').join("")}
+              <col style="width: 48px" />
+              <col style="width: 46px" />
+              <col style="width: 76px" />
+            </colgroup>
+            <tr><th class="title" colspan="${bills.length + 5}">${excelCell(business.name)}</th></tr>
+            <tr><th colspan="${bills.length + 5}">${excelCell(business.address)}</th></tr>
+            <tr><th colspan="${bills.length + 5}">${excelCell(selectedHotel?.name ?? "Hotel")} - ${excelCell(selectedHotel?.address ?? "")}</th></tr>
+            <tr><th colspan="${bills.length + 5}">Laundry Statement ${excelCell(periodLabel)}</th></tr>
             <tr><th colspan="2">Chalani No:</th>${billNumberCells}<th colspan="3">Total</th></tr>
-            <tr><th>SN</th><th>Items</th>${dateCells}<th>Total</th><th>Rate</th><th>Total Amount</th></tr>
+            <tr><th colspan="2">Date</th>${dateCells}<th colspan="3"></th></tr>
+            <tr><th>SN</th><th>Items</th>${sequenceCells}<th>Total</th><th>Rate</th><th>Total Amount</th></tr>
             ${rows}
             <tr class="total"><td colspan="2">Total</td>${totalCells}<td>${excelCell(totalQuantity)}</td><td></td><td>${excelCell(plainMoney(grandTotal))}</td></tr>
           </table>
@@ -182,9 +328,28 @@ export function MonthlyReport() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${selectedHotel?.name ?? "monthly-report"}-${month}.xls`.replaceAll(" ", "-");
+    link.download = `${selectedHotel?.name ?? "laundry-report"}-${periodLabel}.xls`.replaceAll(" ", "-");
     link.click();
     URL.revokeObjectURL(url);
+  }
+
+  function changeCalendarMode(nextMode: CalendarMode) {
+    setCalendarMode(nextMode);
+
+    if (nextMode === "bs") {
+      const bsToday = todayBs();
+      setMonth(bsToday.slice(0, 7));
+      setStartDateBs(`${bsToday.slice(0, 7)}-01`);
+      setEndDateBs(bsToday);
+      return;
+    }
+
+    const adToday = isoToday();
+    const adMonth = adToday.slice(0, 7);
+    const bounds = monthBounds(adMonth);
+    setMonth(adMonth);
+    setStartDate(bounds.start);
+    setEndDate(bounds.end);
   }
 
   useEffect(() => {
@@ -199,7 +364,7 @@ export function MonthlyReport() {
 
   return (
     <div className="space-y-5">
-      <section className="panel grid gap-3 p-4 md:grid-cols-[1fr_180px_auto_auto_auto] no-print">
+      <section className="panel grid gap-3 p-4 md:grid-cols-[1fr_145px_145px_260px_auto_auto_auto] no-print">
         <select className="input" value={hotelId} onChange={(event) => setHotelId(event.target.value)}>
           {hotels.map((hotel) => (
             <option key={hotel.id} value={hotel.id}>
@@ -207,7 +372,61 @@ export function MonthlyReport() {
             </option>
           ))}
         </select>
-        <input className="input" type="month" value={month} onChange={(event) => setMonth(event.target.value)} />
+        <select
+          className="input"
+          value={calendarMode}
+          onChange={(event) => {
+            const nextMode = event.target.value as CalendarMode;
+            changeCalendarMode(nextMode);
+          }}
+        >
+          <option value="bs">B.S.</option>
+          <option value="ad">A.D.</option>
+        </select>
+        <select
+          className="input"
+          value={periodMode}
+          onChange={(event) => setPeriodMode(event.target.value as ReportPeriodMode)}
+        >
+          <option value="month">Month</option>
+          <option value="range">Custom range</option>
+        </select>
+        {periodMode === "month" ? (
+          calendarMode === "bs" ? (
+            <input
+              className="input"
+              value={month}
+              placeholder="2083-02"
+              onChange={(event) => setMonth(event.target.value)}
+            />
+          ) : (
+            <input className="input" type="month" value={month} onChange={(event) => setMonth(event.target.value)} />
+          )
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            {calendarMode === "bs" ? (
+              <>
+                <input
+                  className="input"
+                  value={startDateBs}
+                  placeholder="2083-01-15"
+                  onChange={(event) => setStartDateBs(event.target.value)}
+                />
+                <input
+                  className="input"
+                  value={endDateBs}
+                  placeholder="2083-02-15"
+                  onChange={(event) => setEndDateBs(event.target.value)}
+                />
+              </>
+            ) : (
+              <>
+                <input className="input" type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} />
+                <input className="input" type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} />
+              </>
+            )}
+          </div>
+        )}
         <button type="button" className="btn-primary" onClick={loadReport}>
           <Search className="h-4 w-4" />
           Generate
@@ -222,25 +441,44 @@ export function MonthlyReport() {
       {message ? <p className="text-sm text-rose-700 no-print">{message}</p> : null}
 
       <article className="print-page panel bg-white p-6 text-slate-950 sm:p-8">
-        <header className="monthly-report-header flex flex-col gap-3 border-b-2 border-slate-900 pb-5 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <p className="text-sm font-semibold uppercase tracking-[0.2em] text-teal-700">{business.name}</p>
-            <h1 className="mt-2 text-3xl font-black">Monthly Laundry Report</h1>
-            <p className="mt-2 text-sm text-slate-600">
-              {selectedHotel?.name} - {month}
+        <header className="monthly-report-header border-b-2 border-slate-900 pb-5">
+          <div className="report-title-block text-center">
+            <p className="report-business-name text-2xl font-black uppercase tracking-wide text-slate-950">
+              {business.name}
             </p>
-            <p className="text-sm text-slate-600">{business.address}</p>
-            <p className="text-sm text-slate-600">{selectedHotel?.address}</p>
+            <p className="report-business-address mt-1 text-sm font-semibold text-slate-700">
+              {business.address}
+            </p>
+            <p className="report-statement mt-3 text-base font-bold text-slate-950">
+              Laundry Statement - {periodLabel}
+            </p>
           </div>
-          <div className="sm:text-right">
-            <p className="label">Grand total</p>
-            <p className="mt-1 text-3xl font-black">{currency(grandTotal)}</p>
-            <p className="mt-2 text-sm text-slate-600">{bills.length} bills</p>
+          <div className="report-hotel-row mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Hotel name</p>
+              <p className="report-hotel-name text-lg font-black text-slate-950">{selectedHotel?.name}</p>
+              <p className="report-hotel-address text-sm font-semibold text-slate-700">{selectedHotel?.address}</p>
+            </div>
+            <div className="report-total-box sm:text-right">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Grand total</p>
+              <p className="report-grand-total text-2xl font-black">{currency(grandTotal)}</p>
+              <p className="text-sm font-semibold text-slate-600">{bills.length} bills</p>
+            </div>
           </div>
         </header>
 
         <section className="compact-monthly-print pt-3">
           <table className="compact-monthly-table w-full border-collapse">
+            <colgroup>
+              <col className="report-sn-col" />
+              <col className="report-item-col" />
+              {bills.map((bill) => (
+                <col key={bill.id} className="report-bill-col" />
+              ))}
+              <col className="report-total-col" />
+              <col className="report-rate-col" />
+              <col className="report-amount-col" />
+            </colgroup>
             <thead>
               <tr>
                 <th colSpan={2}>Chalani No:</th>
@@ -250,10 +488,17 @@ export function MonthlyReport() {
                 <th colSpan={3}>Total</th>
               </tr>
               <tr>
+                <th colSpan={2}>Date</th>
+                {bills.map((bill) => (
+                  <th key={bill.id}>{billDateLabel(bill, calendarMode, periodMode)}</th>
+                ))}
+                <th colSpan={3} />
+              </tr>
+              <tr>
                 <th>SN</th>
                 <th>Items</th>
-                {bills.map((bill) => (
-                  <th key={bill.id}>{new Date(`${bill.date}T00:00:00`).getDate()}</th>
+                {bills.map((bill, index) => (
+                  <th key={bill.id}>{index + 1}</th>
                 ))}
                 <th>Total</th>
                 <th>Rate</th>
@@ -323,7 +568,7 @@ export function MonthlyReport() {
                       Bill #{bill.bill_number}
                     </a>
                     <p className="text-sm text-slate-600">
-                      {bill.date} - {bill.is_paid ? "Paid" : "Unpaid"} - {currency(bill.total_amount)}
+                      {displayBillDate(bill.date, bill.date_bs)} - {bill.is_paid ? "Paid" : "Unpaid"} - {currency(bill.total_amount)}
                     </p>
                   </div>
                   <table className="w-full min-w-[680px]">
@@ -336,7 +581,7 @@ export function MonthlyReport() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-sm">
-                      {sortBillItems(bill.bill_items ?? []).map((item) => (
+                      {sortBillItemsByHotelOrder(bill.bill_items ?? [], hotelRates).map((item) => (
                         <tr key={item.id}>
                           <td className="px-4 py-3 font-semibold">{displayClothName(item.cloth_types?.name)}</td>
                           <td className="px-4 py-3 text-right">{item.quantity}</td>

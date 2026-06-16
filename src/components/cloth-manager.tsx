@@ -93,9 +93,16 @@ export function ClothManager() {
         </div>
       </form>
 
-      <section className="panel divide-y divide-slate-100">
-        {clothTypes.map((cloth) => (
-          <div key={cloth.id} className="flex items-center justify-between gap-3 p-4">
+      <section className="panel overflow-hidden">
+        <div className="border-b border-slate-200 p-4">
+          <h2 className="font-bold text-slate-950">Cloth items</h2>
+          <p className="text-sm text-slate-600">Items are shown to staff in the standard laundry order.</p>
+        </div>
+
+        <div className="divide-y divide-slate-100">
+        {clothTypes.map((cloth, index) => (
+          <div key={cloth.id} className="grid gap-3 p-4 sm:grid-cols-[56px_1fr_auto] sm:items-center">
+            <p className="text-sm font-bold text-slate-400">{index + 1}</p>
             <p className="font-semibold text-slate-950">{displayClothName(cloth.name)}</p>
             <div className="flex gap-2">
               <button
@@ -114,6 +121,7 @@ export function ClothManager() {
             </div>
           </div>
         ))}
+        </div>
       </section>
     </div>
   );

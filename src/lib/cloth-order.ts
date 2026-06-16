@@ -2,6 +2,7 @@ import type { BillItem, ClothType } from "@/lib/types";
 
 export const clothItemOrder = [
   "Bed Sheet",
+  "Bed Cover",
   "Duvet Cover",
   "Pillow Cover",
   "Bath Towel",
@@ -27,6 +28,7 @@ export const clothItemOrder = [
 const orderLookup = new Map(clothItemOrder.map((name, index) => [normalizeName(name), index]));
 
 const aliasLookup = new Map<string, string>([
+  ["bed cover", "Duvet Cover"],
   ["duret cover", "Duvet Cover"],
   ["duvet cover", "Duvet Cover"],
   ["bar freel cotton silk", "Bar Freel Cotton Silk"],
@@ -53,7 +55,7 @@ export function clothOrderIndex(name: string | null | undefined) {
   const displayName = displayClothName(name);
   const index = orderLookup.get(normalizeName(displayName));
 
-  return index ?? Number.MAX_SAFE_INTEGER;
+  return index ?? clothItemOrder.length;
 }
 
 export function sortClothTypes<T extends Pick<ClothType, "name">>(items: T[]) {
@@ -72,6 +74,23 @@ export function sortBillItems<T extends Pick<BillItem, "cloth_types">>(items: T[
     const bIndex = clothOrderIndex(b.cloth_types?.name);
 
     if (aIndex !== bIndex) return aIndex - bIndex;
+    return displayClothName(a.cloth_types?.name).localeCompare(displayClothName(b.cloth_types?.name));
+  });
+}
+
+export function sortBillItemsByHotelOrder<T extends Pick<BillItem, "cloth_type_id" | "cloth_types">>(
+  items: T[],
+  hotelRates: Array<{ cloth_type_id: string; sort_order?: number | null }>,
+) {
+  const orderMap = new Map(
+    hotelRates.map((rate) => [rate.cloth_type_id, Number(rate.sort_order ?? 0)]),
+  );
+
+  return [...items].sort((a, b) => {
+    const aOrder = orderMap.get(a.cloth_type_id) || (clothOrderIndex(a.cloth_types?.name) + 1) * 10;
+    const bOrder = orderMap.get(b.cloth_type_id) || (clothOrderIndex(b.cloth_types?.name) + 1) * 10;
+
+    if (aOrder !== bOrder) return aOrder - bOrder;
     return displayClothName(a.cloth_types?.name).localeCompare(displayClothName(b.cloth_types?.name));
   });
 }

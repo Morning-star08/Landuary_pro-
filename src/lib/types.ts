@@ -26,6 +26,7 @@ export type HotelRate = {
   cloth_type_id: string;
   rate: number;
   is_active: boolean;
+  sort_order?: number | null;
   cloth_types?: ClothType | null;
   hotels?: Pick<Hotel, "id" | "name"> | null;
 };
@@ -45,6 +46,7 @@ export type Bill = {
   hotel_id: string;
   bill_number: number;
   date: string;
+  date_bs?: string | null;
   total_amount: number;
   is_paid: boolean;
   created_by: string | null;

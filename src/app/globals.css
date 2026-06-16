@@ -76,11 +76,48 @@ textarea {
     box-shadow: none !important;
     border: 0 !important;
     margin: 0 !important;
+    padding: 0 !important;
     width: 100% !important;
   }
 
   .monthly-report-header {
-    padding-bottom: 3mm !important;
+    padding-bottom: 1.8mm !important;
+  }
+
+  .report-business-name {
+    font-size: 12.5pt !important;
+    line-height: 1.05 !important;
+    letter-spacing: 0 !important;
+  }
+
+  .report-business-address {
+    font-size: 7.2pt !important;
+    line-height: 1.1 !important;
+  }
+
+  .report-statement {
+    font-size: 8.5pt !important;
+    line-height: 1.1 !important;
+    margin-top: 1mm !important;
+  }
+
+  .report-hotel-row {
+    display: grid !important;
+    grid-template-columns: 1fr auto !important;
+    gap: 5mm !important;
+    margin-top: 1.6mm !important;
+  }
+
+  .report-hotel-name,
+  .report-grand-total {
+    font-size: 9.5pt !important;
+    line-height: 1.1 !important;
+  }
+
+  .report-hotel-address,
+  .report-total-box p:not(.report-grand-total) {
+    font-size: 6.8pt !important;
+    line-height: 1.1 !important;
   }
 
   .screen-monthly-report {
@@ -95,20 +132,50 @@ textarea {
     width: 100% !important;
     min-width: 0 !important;
     table-layout: fixed !important;
-    font-size: 5.5pt !important;
-    line-height: 1 !important;
+    font-size: 6.8pt !important;
+    line-height: 1.05 !important;
   }
 
   .compact-monthly-table th,
   .compact-monthly-table td {
     border: 1px solid #000 !important;
-    padding: 0.6mm 0.4mm !important;
+    padding: 0.6mm 0.3mm !important;
     text-align: center !important;
-    word-break: break-word !important;
+    overflow-wrap: anywhere !important;
+  }
+
+  .compact-monthly-table th {
+    font-weight: 700 !important;
+  }
+
+  .compact-monthly-table td:nth-child(2),
+  .compact-monthly-table th:nth-child(2) {
+    padding-left: 0.8mm !important;
+    text-align: left !important;
+  }
+
+  .report-sn-col {
+    width: 6mm !important;
+  }
+
+  .report-item-col {
+    width: 42mm !important;
+  }
+
+  .report-total-col {
+    width: 10mm !important;
+  }
+
+  .report-rate-col {
+    width: 8mm !important;
+  }
+
+  .report-amount-col {
+    width: 16mm !important;
   }
 
   @page {
     size: A4 landscape;
-    margin: 6mm;
+    margin: 4mm;
   }
 }

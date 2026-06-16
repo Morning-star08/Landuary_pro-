@@ -2,12 +2,22 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { Eye, Loader2, Save } from "lucide-react";
+import { CalendarDays, Eye, Loader2, Save } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import type { Bill, ClothType, Hotel, HotelRate } from "@/lib/types";
 import { currency, isoToday } from "@/lib/utils";
-import { displayClothName, sortClothTypes } from "@/lib/cloth-order";
+import { clothOrderIndex, displayClothName, sortClothTypes } from "@/lib/cloth-order";
+import { MAX_INTEGER_INPUT, parseIntegerInput, POSTGRES_INTEGER_MAX } from "@/lib/number-input";
+import {
+  addBsDays,
+  adToBs,
+  bsToAd,
+  type CalendarMode,
+  displayBillDate,
+  normalizeBsInput,
+  todayBs,
+} from "@/lib/nepali-date";
 
 export function BillEntry() {
   const supabase = createClient();
@@ -18,10 +28,12 @@ export function BillEntry() {
   const [todayBills, setTodayBills] = useState<Bill[]>([]);
   const [hotelId, setHotelId] = useState("");
   const [date, setDate] = useState(isoToday());
+  const [dateBs, setDateBs] = useState(todayBs());
+  const [calendarMode, setCalendarMode] = useState<CalendarMode>("bs");
   const [billNumber, setBillNumber] = useState("");
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [savingMode, setSavingMode] = useState<"invoice" | "next" | null>(null);
 
   const rateMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -30,30 +42,53 @@ export function BillEntry() {
   }, [rates]);
 
   const activeClothTypes = useMemo(() => {
-    const activeIds = new Set(
-      rates
-        .filter((rate) => rate.hotel_id === hotelId && rate.is_active)
-        .map((rate) => rate.cloth_type_id),
+    const hotelRates = rates.filter((rate) => rate.hotel_id === hotelId && rate.is_active);
+    const activeIds = new Set(hotelRates.map((rate) => rate.cloth_type_id));
+    const orderMap = new Map(
+      hotelRates.map((rate) => [rate.cloth_type_id, Number(rate.sort_order ?? 0)]),
     );
 
-    return clothTypes.filter((cloth) => activeIds.has(cloth.id));
+    return clothTypes
+      .filter((cloth) => activeIds.has(cloth.id))
+      .sort((a, b) => {
+        const aOrder = orderMap.get(a.id) || (clothOrderIndex(a.name) + 1) * 10;
+        const bOrder = orderMap.get(b.id) || (clothOrderIndex(b.name) + 1) * 10;
+
+        if (aOrder !== bOrder) return aOrder - bOrder;
+        return displayClothName(a.name).localeCompare(displayClothName(b.name));
+      });
   }, [clothTypes, hotelId, rates]);
 
   const total = activeClothTypes.reduce((sum, cloth) => {
-    const quantity = Number(quantities[cloth.id] || 0);
+    const { value: quantity = 0 } = parseIntegerInput(quantities[cloth.id] ?? "", {
+      label: "Quantity",
+      min: 0,
+      allowEmpty: true,
+    });
     const rate = rateMap.get(`${hotelId}:${cloth.id}`) ?? 0;
-    return sum + quantity * rate;
+    return sum + (quantity ?? 0) * rate;
   }, 0);
 
   async function loadBaseData() {
-    const [hotelResult, clothResult, rateResult] = await Promise.all([
+    const [hotelResult, clothResult] = await Promise.all([
       supabase.from("hotels").select("id,name,address,contact,bill_number_series").order("name"),
       supabase.from("cloth_types").select("id,name"),
-      supabase.from("hotel_rates").select("id,hotel_id,cloth_type_id,rate,is_active"),
     ]);
 
-    if (hotelResult.error || clothResult.error || rateResult.error) {
-      setMessage(hotelResult.error?.message ?? clothResult.error?.message ?? rateResult.error?.message ?? "");
+    if (hotelResult.error || clothResult.error) {
+      setMessage(hotelResult.error?.message ?? clothResult.error?.message ?? "");
+      return;
+    }
+
+    const rateResultWithSort = await supabase
+      .from("hotel_rates")
+      .select("id,hotel_id,cloth_type_id,rate,is_active,sort_order");
+    const rateResult = rateResultWithSort.error?.message.includes("sort_order")
+      ? await supabase.from("hotel_rates").select("id,hotel_id,cloth_type_id,rate,is_active")
+      : rateResultWithSort;
+
+    if (rateResult.error) {
+      setMessage(rateResult.error.message);
       return;
     }
 
@@ -65,11 +100,19 @@ export function BillEntry() {
   }
 
   async function loadTodayBills(targetDate = date) {
-    const { data, error } = await supabase
+    const billsWithBs = await supabase
       .from("bills")
-      .select("id,hotel_id,bill_number,date,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series)")
+      .select("id,hotel_id,bill_number,date,date_bs,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series)")
       .eq("date", targetDate)
       .order("bill_number", { ascending: false });
+
+    const { data, error } = billsWithBs.error?.message.includes("date_bs")
+      ? await supabase
+          .from("bills")
+          .select("id,hotel_id,bill_number,date,total_amount,is_paid,created_by,hotels(id,name,address,contact,bill_number_series)")
+          .eq("date", targetDate)
+          .order("bill_number", { ascending: false })
+      : billsWithBs;
 
     if (error) {
       setMessage(error.message);
@@ -112,9 +155,23 @@ export function BillEntry() {
     }));
   }
 
-  async function saveBill() {
+  function changeAdDate(nextDate: string) {
+    setDate(nextDate);
+    setDateBs(adToBs(nextDate));
+  }
+
+  function changeBsDate(nextDateBs: string) {
+    const normalized = normalizeBsInput(nextDateBs);
+    setDateBs(normalized);
+    const nextAd = bsToAd(normalized);
+    if (nextAd) {
+      setDate(nextAd);
+    }
+  }
+
+  async function saveBill(mode: "invoice" | "next") {
     setMessage("");
-    setSaving(true);
+    setSavingMode(mode);
 
     const {
       data: { user },
@@ -125,38 +182,72 @@ export function BillEntry() {
       return;
     }
 
-    const itemRows = activeClothTypes
-      .map((cloth) => {
-        const quantity = Number(quantities[cloth.id] || 0);
-        const rate = rateMap.get(`${hotelId}:${cloth.id}`) ?? 0;
+    const billNumberResult = parseIntegerInput(billNumber, { label: "Bill number" });
 
-        return {
-          cloth_type_id: cloth.id,
-          quantity,
-          rate_at_time: rate,
-        };
-      })
-      .filter((item) => item.quantity > 0);
-
-    if (!hotelId || !billNumber || itemRows.length === 0) {
-      setSaving(false);
-      setMessage("Choose a hotel, confirm the bill number, and enter at least one quantity.");
+    if (!hotelId || !billNumberResult.value) {
+      setSavingMode(null);
+      setMessage(billNumberResult.error ?? "Choose a hotel and confirm the bill number.");
       return;
     }
 
-    const { data: bill, error: billError } = await supabase
+    const itemRows = [];
+
+    for (const cloth of activeClothTypes) {
+      const quantityResult = parseIntegerInput(quantities[cloth.id] ?? "", {
+        label: `${displayClothName(cloth.name)} quantity`,
+        min: 0,
+        allowEmpty: true,
+      });
+
+      if (quantityResult.error || quantityResult.value === null) {
+        setSavingMode(null);
+        setMessage(quantityResult.error ?? "Enter valid quantities before saving.");
+        return;
+      }
+
+      if (quantityResult.value > 0) {
+        itemRows.push({
+          cloth_type_id: cloth.id,
+          quantity: quantityResult.value,
+          rate_at_time: rateMap.get(`${hotelId}:${cloth.id}`) ?? 0,
+        });
+      }
+    }
+
+    if (itemRows.length === 0) {
+      setSavingMode(null);
+      setMessage("Enter at least one quantity.");
+      return;
+    }
+
+    const billPayload = {
+      hotel_id: hotelId,
+      bill_number: billNumberResult.value,
+      date,
+      date_bs: dateBs || adToBs(date),
+      created_by: user.id,
+    };
+
+    let billResult = await supabase
       .from("bills")
-      .insert({
-        hotel_id: hotelId,
-        bill_number: Number(billNumber),
-        date,
-        created_by: user.id,
-      })
+      .insert(billPayload)
       .select("id")
       .single();
 
+    if (billResult.error?.message.includes("date_bs")) {
+      const fallbackPayload = {
+        hotel_id: billPayload.hotel_id,
+        bill_number: billPayload.bill_number,
+        date: billPayload.date,
+        created_by: billPayload.created_by,
+      };
+      billResult = await supabase.from("bills").insert(fallbackPayload).select("id").single();
+    }
+
+    const { data: bill, error: billError } = billResult;
+
     if (billError || !bill) {
-      setSaving(false);
+      setSavingMode(null);
       setMessage(billError?.message ?? "Could not create bill.");
       return;
     }
@@ -168,15 +259,29 @@ export function BillEntry() {
       })),
     );
 
-    setSaving(false);
-
     if (itemError) {
+      setSavingMode(null);
       setMessage(itemError.message);
       return;
     }
 
     setQuantities({});
-    await loadTodayBills(date);
+
+    if (mode === "next") {
+      const nextBs = addBsDays(dateBs || adToBs(date), 1);
+      const nextAd = bsToAd(nextBs);
+      const nextBillNumber = billNumberResult.value + 1;
+
+      setDateBs(nextBs);
+      if (nextAd) setDate(nextAd);
+      if (nextBillNumber <= POSTGRES_INTEGER_MAX) setBillNumber(String(nextBillNumber));
+      setMessage(`Saved. Ready for next day: ${nextBs} B.S.`);
+      await loadTodayBills(nextAd || date);
+      setSavingMode(null);
+      return;
+    }
+
+    setSavingMode(null);
     router.push(`/bills/${bill.id}`);
     router.refresh();
   }
@@ -196,7 +301,39 @@ export function BillEntry() {
         </div>
         <div>
           <label className="label">Date</label>
-          <input className="input mt-1" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          <div className="mt-1 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className={calendarMode === "bs" ? "btn-primary" : "btn-secondary"}
+              onClick={() => setCalendarMode("bs")}
+            >
+              B.S.
+            </button>
+            <button
+              type="button"
+              className={calendarMode === "ad" ? "btn-primary" : "btn-secondary"}
+              onClick={() => setCalendarMode("ad")}
+            >
+              A.D.
+            </button>
+          </div>
+          {calendarMode === "bs" ? (
+            <input
+              className="input mt-2"
+              value={dateBs}
+              placeholder="2083-02-18"
+              inputMode="numeric"
+              onChange={(event) => changeBsDate(event.target.value)}
+            />
+          ) : (
+            <input
+              className="input mt-2"
+              type="date"
+              value={date}
+              onChange={(event) => changeAdDate(event.target.value)}
+            />
+          )}
+          <p className="mt-1 text-xs text-slate-500">{displayBillDate(date, dateBs)}</p>
         </div>
         <div>
           <label className="label">Bill number</label>
@@ -204,6 +341,7 @@ export function BillEntry() {
             className="input mt-1"
             type="number"
             min={1}
+            max={MAX_INTEGER_INPUT}
             value={billNumber}
             onChange={(event) => setBillNumber(event.target.value)}
           />
@@ -218,9 +356,13 @@ export function BillEntry() {
 
         <div className="divide-y divide-slate-100">
           {activeClothTypes.map((cloth) => {
-            const quantity = Number(quantities[cloth.id] || 0);
+            const { value: quantity = 0 } = parseIntegerInput(quantities[cloth.id] ?? "", {
+              label: "Quantity",
+              min: 0,
+              allowEmpty: true,
+            });
             const rate = rateMap.get(`${hotelId}:${cloth.id}`) ?? 0;
-            const amount = quantity * rate;
+            const amount = (quantity ?? 0) * rate;
 
             return (
               <div
@@ -237,6 +379,7 @@ export function BillEntry() {
                   className="input"
                   type="number"
                   min={0}
+                  max={MAX_INTEGER_INPUT}
                   inputMode="numeric"
                   placeholder="0"
                   value={quantities[cloth.id] ?? ""}
@@ -262,10 +405,34 @@ export function BillEntry() {
           <p className="label">Bill total</p>
           <p className="text-3xl font-bold text-slate-950">{currency(total)}</p>
         </div>
-        <button type="button" className="btn-primary" onClick={saveBill} disabled={saving}>
-          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-          Save bill
-        </button>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => saveBill("next")}
+            disabled={savingMode !== null}
+          >
+            {savingMode === "next" ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <CalendarDays className="h-4 w-4" />
+            )}
+            Save & Next Day
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => saveBill("invoice")}
+            disabled={savingMode !== null}
+          >
+            {savingMode === "invoice" ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Save className="h-4 w-4" />
+            )}
+            Save & Invoice
+          </button>
+        </div>
       </section>
 
       {message ? <p className="text-sm text-rose-700">{message}</p> : null}

@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { Edit3, Plus, Save, Trash2, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import type { Hotel } from "@/lib/types";
+import { MAX_INTEGER_INPUT, parseIntegerInput } from "@/lib/number-input";
 
 const emptyHotel = {
   name: "",
@@ -58,9 +59,18 @@ export function HotelManager() {
     event.preventDefault();
     setMessage("");
 
+    const billSeriesResult = parseIntegerInput(form.bill_number_series, {
+      label: "Next bill number",
+    });
+
+    if (billSeriesResult.error || billSeriesResult.value === null) {
+      setMessage(billSeriesResult.error ?? "Enter a valid next bill number.");
+      return;
+    }
+
     const payload = {
       ...form,
-      bill_number_series: Number(form.bill_number_series),
+      bill_number_series: billSeriesResult.value,
     };
 
     const result = editing
@@ -121,6 +131,7 @@ export function HotelManager() {
             className="input mt-1"
             type="number"
             min={1}
+            max={MAX_INTEGER_INPUT}
             value={form.bill_number_series}
             onChange={(event) =>
               setForm({ ...form, bill_number_series: Number(event.target.value) })
